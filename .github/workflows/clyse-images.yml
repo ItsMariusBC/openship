@@ -31,6 +31,16 @@ jobs:
             dockerfile: apps/dashboard/Dockerfile
           - image: edge
             dockerfile: apps/edge/Dockerfile
+          # The API resolves these from the same registry and tag as itself, so a
+          # registry that lacks them breaks builds, mail and cluster tasks.
+          - image: buildkit
+            dockerfile: packages/adapters/Dockerfile.buildkit
+          - image: cluster-tasks
+            dockerfile: packages/adapters/Dockerfile.cluster-tasks
+          - image: mail
+            dockerfile: apps/email/Dockerfile
+          - image: webmail
+            dockerfile: apps/email/Dockerfile.webmail
     steps:
       - name: Checkout
         uses: actions/checkout@v7
