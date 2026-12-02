@@ -1,0 +1,58 @@
+name: Clyse images
+
+# Builds the control-plane images of this branch for the Clyse server. The upstream
+# docker-images workflow is a release pipeline: it needs the previous release in the
+# same registry and a full end-to-end gate, neither of which exists on a fork.
+on:
+  push:
+    branches:
+      - "clyse/**"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: clyse-images-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ matrix.image }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            dockerfile: apps/api/Dockerfile
+          - image: dashboard
+            dockerfile: apps/dashboard/Dockerfile
+          - image: edge
+            dockerfile: apps/edge/Dockerfile
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          # GHCR names are lowercase; the account name is not.
+          tags: ghcr.io/itsmariusbc/openship-${{ matrix.image }}:1.0.2-clyse.${{ github.run_number }}
+          cache-from: type=gha,scope=clyse-${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=clyse-${{ matrix.image }}
