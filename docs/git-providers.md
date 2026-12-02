@@ -1,7 +1,7 @@
 # Git provider boundary
 
-OpenShip supports GitHub and GitLab.com as repository sources. Each uses the same
-repository picker, deployment engine and workspace grant policy.
+OpenShip supports GitHub, GitLab.com and self-managed GitLab instances as repository
+sources. Each uses the same repository picker, deployment engine and workspace grant policy.
 
 ## Connect GitLab
 
@@ -40,7 +40,26 @@ The account or token needs permission to manage project webhooks.
 
 GitLab implements browsing, stack detection, cloning and push deployments. GitHub
 App installation, check runs, pull-request previews, source edits and Actions remain
-GitHub capabilities. Self-managed GitLab origins are outside this adapter.
+GitHub capabilities.
+
+### Self-managed GitLab
+
+An access-token connection can name its instance in **GitLab URL**, for example
+`https://gitlab.example.com`. Leave it empty for GitLab.com. The address is an `https`
+origin without a path, so an instance served under a relative URL is not supported.
+Browser authorization and the GitLab CLI link remain GitLab.com connections.
+
+- A token is only sent to the instance it was saved for. Changing the address of a saved
+  connection requires entering the token again.
+- A project keeps the clone URL of the instance that serves it. Only GitLab.com and
+  instances with a saved connection are contacted, so a stored URL cannot name a new host.
+- Push deliveries are signed, and a delivery only deploys projects cloned from the instance
+  that sent it. Two instances may therefore serve projects with the same path.
+- Automatic deployments need signed webhooks, available from GitLab 19.1. On an older
+  instance browsing, cloning and manual deployments work, and enabling Auto Deploy reports
+  the missing feature.
+- On OpenShip Cloud the instance must have a public address. A self-hosted controller may
+  reach an instance on its private network.
 
 
 ## Shared source workflows

@@ -467,6 +467,8 @@ list header when multiple saved credentials are supported. Keep the verification
 the account name and show errors inline. Keep the title and description of clone credentials
 and self-hosted GitHub Apps visible when their editors are collapsed or expanded.
 Only offer methods available on this instance.
+A GitLab access token shows an optional GitLab URL above the token for a self-managed
+instance. Hide it for browser authorization and the GitLab CLI, which are GitLab.com accounts.
 Show provider logos, a short description and Add in compact rows, with the shared
 credential editor expanding inline. Omit repeated "none added" messages and outlined
 cards around each provider. Saved accounts retain their status and management actions.

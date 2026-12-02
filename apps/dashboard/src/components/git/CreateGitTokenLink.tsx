@@ -13,14 +13,21 @@ export function CreateGitTokenLink({
   provider,
   label,
   className,
+  origin,
 }: {
   provider: keyof typeof tokenUrls;
   label: string;
   className?: string;
+  /** A self-managed GitLab origin; the token page opens on that instance. */
+  origin?: string;
 }) {
+  const href =
+    provider === "gitlab" && origin
+      ? tokenUrls.gitlab.replace("https://gitlab.com", origin)
+      : tokenUrls[provider];
   return (
     <a
-      href={tokenUrls[provider]}
+      href={href}
       target="_blank"
       rel="noopener noreferrer"
       className={cn(

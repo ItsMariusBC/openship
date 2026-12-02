@@ -1612,6 +1612,10 @@
     },
     "providers": {
       "gitlab": {
+        "selector": {
+          "label": "GitLabのURL",
+          "help": "GitLab.com の場合は空欄のままにします。セルフマネージドのインスタンスの場合は、https://gitlab.example.com のようにアドレスを入力します。"
+        },
         "fields": {
           "apiToken": {
             "label": "アクセストークン",

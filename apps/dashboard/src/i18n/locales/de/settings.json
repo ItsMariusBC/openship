@@ -1612,6 +1612,10 @@
     },
     "providers": {
       "gitlab": {
+        "selector": {
+          "label": "GitLab-URL",
+          "help": "Für GitLab.com leer lassen. Geben Sie für eine selbstverwaltete Instanz deren Adresse ein, z. B. https://gitlab.example.com."
+        },
         "fields": {
           "apiToken": {
             "label": "Zugriffstoken",

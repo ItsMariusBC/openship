@@ -1698,6 +1698,10 @@
     },
     "providers": {
       "gitlab": {
+        "selector": {
+          "label": "GitLab URL",
+          "help": "Leave empty for GitLab.com. For a self-managed instance, enter its address, such as https://gitlab.example.com."
+        },
         "fields": {
           "apiToken": {
             "label": "Access token",

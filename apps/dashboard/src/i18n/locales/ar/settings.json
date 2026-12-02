@@ -1612,6 +1612,10 @@
     },
     "providers": {
       "gitlab": {
+        "selector": {
+          "label": "عنوان GitLab",
+          "help": "اتركه فارغًا لـ GitLab.com. للمثيل المُدار ذاتيًا، أدخل عنوانه، مثل https://gitlab.example.com."
+        },
         "fields": {
           "apiToken": {
             "label": "رمز الوصول",

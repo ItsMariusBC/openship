@@ -1698,6 +1698,10 @@
     },
     "providers": {
       "gitlab": {
+        "selector": {
+          "label": "URL GitLab",
+          "help": "Оставьте пустым для GitLab.com. Для собственного экземпляра укажите его адрес, например https://gitlab.example.com."
+        },
         "fields": {
           "apiToken": {
             "label": "Токен доступа",
