@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  gitlabOrigin,
   normalizeCredentialSelector,
   supportsConnectionOAuth,
   type CredentialProvider,
@@ -106,6 +107,10 @@ export function CredentialForm({
     normalizeCredentialSelector(provider, selector) !== existing.selector,
   );
   const pLoc = (copy as any)?.providers?.[provider.id];
+  // Browser authorization and the host CLI are GitLab.com accounts; only an access
+  // token can belong to a self-managed instance.
+  const selectorShown =
+    !!provider.selector && !(provider.id === "gitlab" && (linked || method !== "token"));
   const selectorLabel = pLoc?.selector?.label ?? provider.selector?.label;
   const selectorHelp = pLoc?.selector?.help ?? provider.selector?.help;
 
@@ -117,7 +122,8 @@ export function CredentialForm({
 
     const fields = {
       name,
-      selector: provider.selector ? selector : null,
+      // An optional selector left empty is no selector, not an empty one.
+      selector: provider.selector && selector.trim() ? selector : null,
       values: Object.fromEntries(Object.entries(values).filter(([, value]) => value !== "")),
     };
     if (existing)
@@ -250,7 +256,7 @@ export function CredentialForm({
         </div>
       )}
 
-      {provider.selector && (
+      {selectorShown && provider.selector && (
         <div>
           <label
             htmlFor={`${id}-selector`}
@@ -301,7 +307,11 @@ export function CredentialForm({
                   {fieldLabel}
                 </label>
                 {gitLabToken && (
-                  <CreateGitTokenLink provider="gitlab" label={copy.gitlab.createToken} />
+                  <CreateGitTokenLink
+                    provider="gitlab"
+                    label={copy.gitlab.createToken}
+                    origin={gitlabOrigin(selector) ?? undefined}
+                  />
                 )}
               </div>
               {field.type === "select" ? (

@@ -1651,6 +1651,10 @@
     },
     "providers": {
       "gitlab": {
+        "selector": {
+          "label": "GitLab URL'si",
+          "help": "GitLab.com için boş bırakın. Kendi barındırdığınız bir örnek için adresini girin, örneğin https://gitlab.example.com."
+        },
         "fields": {
           "apiToken": {
             "label": "Erişim jetonu",

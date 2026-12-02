@@ -1612,6 +1612,10 @@
     },
     "providers": {
       "gitlab": {
+        "selector": {
+          "label": "URL do GitLab",
+          "help": "Deixe em branco para o GitLab.com. Para uma instância autogerenciada, informe o endereço, por exemplo https://gitlab.example.com."
+        },
         "fields": {
           "apiToken": {
             "label": "Token de acesso",

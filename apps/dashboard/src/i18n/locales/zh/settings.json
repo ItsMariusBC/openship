@@ -1612,6 +1612,10 @@
     },
     "providers": {
       "gitlab": {
+        "selector": {
+          "label": "GitLab 地址",
+          "help": "使用 GitLab.com 时留空。对于自托管实例，请输入其地址，例如 https://gitlab.example.com。"
+        },
         "fields": {
           "apiToken": {
             "label": "访问令牌",
