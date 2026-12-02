@@ -244,20 +244,29 @@ const verifyDigitalOcean: Verifier = async ({ secrets }) => {
 };
 
 const VERIFIERS: Record<string, Verifier> = {
-  gitlab: async ({ secrets, publicFields }) => {
+  gitlab: async ({ selector, secrets, publicFields }) => {
     if (publicFields.authorization === "host-cli") {
       const { resolveGlabToken } = await import("../gitlab/cli");
       await resolveGlabToken(secrets.glabUserId);
       return { ok: true };
     }
     if (!secrets.apiToken) return { ok: false, reason: "A GitLab access token is required." };
+    // An authorized account is a GitLab.com identity; only a token names its instance.
+    const { gitlabOrigin } = await import("@repo/core");
+    const origin = gitlabOrigin(publicFields.authorization ? null : selector);
+    if (!origin) return { ok: false, reason: "The GitLab address is not a valid https URL." };
     try {
       const { verifyGitLabToken } = await import("../gitlab/client");
-      await verifyGitLabToken(secrets.apiToken);
+      await verifyGitLabToken(secrets.apiToken, origin);
       return { ok: true };
     } catch {
       // diagnostics-ignore: verification reports a sanitized error to the operator.
-      return { ok: false, reason: "GitLab could not verify this token. Check its expiry and API access." };
+      return {
+        ok: false,
+        reason: selector
+          ? "GitLab at " + new URL(origin).host + " could not verify this token. Check the address, the token's expiry and its API access."
+          : "GitLab could not verify this token. Check its expiry and API access.",
+      };
     }
   },
   "docker-registry": verifyDockerRegistry,

@@ -196,7 +196,10 @@ it("dispatches a signed subgroup push once to the intended provider and workspac
       expect(signing_token).toMatch(/^whsec_/);
       tokens.push(signing_token);
       if (init.method === "POST") hooks.push({ id: 15 + hooks.length, name, url, push_events });
-      return Response.json(hooks.find((hook) => hook.name === name));
+      return Response.json({
+        ...hooks.find((hook) => hook.name === name),
+        signing_token_present: true,
+      });
     }),
   );
   await createCredential(organizationId, {
@@ -498,4 +501,220 @@ it("uses the host CLI only after operator consent, binds its account and never c
   } finally {
     env.CLOUD_MODE = previous;
   }
+});
+
+const selfManaged = "https://gitlab.example.com";
+
+it("sends a self-managed GitLab token only to the instance it was saved for", async () => {
+  const { organizationId, userId } = await seedOrg();
+  const ctx = buildBackgroundContext({ organizationId, userId, label: "test" });
+  const cloudToken = randomUUID(),
+    selfToken = randomUUID();
+  const internal = {
+    ...repo,
+    path: "app",
+    path_with_namespace: "internal/app",
+    namespace: { full_path: "internal" },
+    web_url: selfManaged + "/internal/app",
+  };
+  const sent: Array<{ origin: string; bearer: string | null }> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: URL, init: RequestInit) => {
+      const bearer = new Headers(init.headers).get("Authorization");
+      sent.push({ origin: input.origin, bearer });
+      const own = input.origin === selfManaged ? selfToken : cloudToken;
+      const served = input.origin === selfManaged ? internal : repo;
+      if (bearer !== `Bearer ${own}`) return Response.json({}, { status: 404 });
+      if (input.pathname === "/api/v4/projects") return Response.json([served]);
+      if (input.pathname === "/api/v4/projects/" + encodeURIComponent(served.path_with_namespace))
+        return Response.json(served);
+      return Response.json({}, { status: 404 });
+    }),
+  );
+  await createCredential(organizationId, {
+    provider: "gitlab",
+    name: "cloud",
+    values: { apiToken: cloudToken },
+  });
+  const saved = await createCredential(organizationId, {
+    provider: "gitlab",
+    name: "internal",
+    selector: " GitLab.Example.com/ ",
+    values: { apiToken: selfToken },
+  });
+  expect(saved.selector).toBe(selfManaged);
+
+  // The same numeric project id on two instances is two repositories.
+  const listed = await adapter.listRepositories(ctx);
+  expect(listed?.map((row) => row.full_name).sort()).toEqual([
+    "acme/platform/widgets",
+    "internal/app",
+  ]);
+
+  const internalRef = { provider: "gitlab", namespace: "internal", name: "app" };
+  const cloneUrl = selfManaged + "/internal/app.git";
+  expect(await adapter.cloneUrl(organizationId, internalRef)).toBe(cloneUrl);
+  expect(await adapter.repository(ctx, internalRef).info()).toMatchObject({
+    clone_url: cloneUrl,
+    html_url: selfManaged + "/internal/app",
+    ssh_url: "git@gitlab.example.com:internal/app.git",
+  });
+  const clone = {
+    ctx,
+    projectId: "test",
+    owner: internalRef.namespace,
+    repo: internalRef.name,
+    buildStrategy: "server" as const,
+  };
+  expect(await adapter.resolveCloneCredentials({ ...clone, repoUrl: cloneUrl })).toMatchObject({
+    token: selfToken,
+  });
+
+  // A clone URL on another instance never receives this token, and a URL that is
+  // not exactly the project's address is refused before any request.
+  sent.length = 0;
+  await expect(
+    adapter.resolveCloneCredentials({ ...clone, repoUrl: "https://gitlab.com/internal/app.git" }),
+  ).rejects.toMatchObject({ code: "GITLAB_CONNECTION_REQUIRED" });
+  expect(sent.length).toBeGreaterThan(0);
+  expect(sent.every((call) => call.origin === "https://gitlab.com")).toBe(true);
+  expect(sent.some((call) => call.bearer === `Bearer ${selfToken}`)).toBe(false);
+  sent.length = 0;
+  for (const repoUrl of [
+    "https://gitlab.unknown.example/internal/app.git",
+    selfManaged + "/mirror/internal/app.git",
+    "https://internal@gitlab.example.com/internal/app.git",
+    "http://gitlab.example.com/internal/app.git",
+  ])
+    await expect(adapter.resolveCloneCredentials({ ...clone, repoUrl })).rejects.toMatchObject({
+      code: "GIT_CLONE_ORIGIN_INVALID",
+    });
+  expect(sent).toHaveLength(0);
+
+  for (const selector of ["http://gitlab.example.com", selfManaged + "/gitlab", "https://u:p@gitlab.example.com"])
+    await expect(
+      createCredential(organizationId, {
+        provider: "gitlab",
+        name: "invalid",
+        selector,
+        values: { apiToken: selfToken },
+      }),
+    ).rejects.toThrow("https URL");
+  expect(sent).toHaveLength(0);
+});
+
+it("reaches a private self-managed GitLab from a self-hosted controller but never from Cloud", async () => {
+  const { gitlabRequest } = await import("@repo/platform/engine/modules/gitlab/client");
+  const transport = vi.fn().mockResolvedValue(Response.json([]));
+  vi.stubGlobal("fetch", transport);
+  const access = { token: randomUUID(), origin: "https://10.0.0.5" };
+  const previousMode = env.CLOUD_MODE;
+  try {
+    env.CLOUD_MODE = false;
+    await gitlabRequest("projects", access);
+    expect(transport).toHaveBeenCalledOnce();
+    env.CLOUD_MODE = true;
+    await expect(gitlabRequest("projects", access)).rejects.toMatchObject({ code: "SSRF_BLOCKED" });
+    expect(transport).toHaveBeenCalledOnce();
+  } finally {
+    env.CLOUD_MODE = previousMode;
+  }
+});
+
+it("registers the hook on the project's instance and deploys only pushes from it", async () => {
+  const { organizationId, userId } = await seedOrg();
+  const ctx = buildBackgroundContext({ organizationId, userId, label: "test" });
+  const fields = {
+    gitProvider: ref.provider,
+    gitOwner: ref.namespace,
+    gitRepo: ref.name,
+    gitBranch: "main",
+    autoDeploy: true,
+  };
+  const path = "/acme/platform/widgets";
+  const cloud = await seedProject(organizationId, { ...fields, gitUrl: "https://gitlab.com" + path + ".git" });
+  const internal = await seedProject(organizationId, { ...fields, gitUrl: selfManaged + path + ".git" });
+  const hookOrigins: string[] = [];
+  let signingToken = "";
+  let signed = true;
+  const removed: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: URL, init: RequestInit) => {
+      if (input.pathname.endsWith("/repository/compare")) return Response.json({}, { status: 404 });
+      if (!input.pathname.includes("/hooks")) return Response.json(repo);
+      if (!init.method) return Response.json([]);
+      if (init.method === "DELETE") {
+        removed.push(input.origin + input.pathname);
+        return new Response(null, { status: 204 });
+      }
+      hookOrigins.push(input.origin);
+      signingToken = JSON.parse(String(init.body)).signing_token;
+      return Response.json({ id: 21, name: "hook", url: "", signing_token_present: signed });
+    }),
+  );
+  for (const selector of [undefined, selfManaged])
+    await createCredential(organizationId, {
+      provider: "gitlab",
+      name: selector ?? "cloud",
+      selector,
+      values: { apiToken: randomUUID() },
+    });
+  const webhook = adapter.repository(ctx, ref).webhooks!;
+  const options = { projectId: internal.id, url: "https://openship.example/api/webhooks/gitlab" };
+
+  // GitLab before 19.0 accepts the hook but cannot sign its deliveries.
+  signed = false;
+  await expect(webhook.register(options)).rejects.toMatchObject({
+    code: "GITLAB_SIGNED_WEBHOOKS_UNSUPPORTED",
+  });
+  expect(removed).toEqual([selfManaged + "/api/v4/projects/acme%2Fplatform%2Fwidgets/hooks/21"]);
+  signed = true;
+  hookOrigins.length = 0;
+  await webhook.register(options);
+  expect(hookOrigins).toEqual([selfManaged]);
+
+  registerWebhookProvider(gitlabWebhookProvider);
+  const app = new Hono()
+    .onError(handleApiError)
+    .use("*", async (c, next) => {
+      c.set("clientIp", "192.0.2.25");
+      return next();
+    })
+    .route("/api/webhooks", webhookRoutes);
+  const push = (origin: string) => {
+    const body = JSON.stringify({
+      object_kind: "push",
+      ref: "refs/heads/main",
+      before: "b".repeat(40),
+      after: "a".repeat(40),
+      project: {
+        path_with_namespace: repo.path_with_namespace,
+        default_branch: "main",
+        web_url: origin + path,
+      },
+    });
+    const id = randomUUID(),
+      stamp = String(Math.floor(Date.now() / 1000));
+    const mac = createHmac("sha256", Buffer.from(signingToken.slice(6), "base64"))
+      .update(id + "." + stamp + "." + body)
+      .digest("base64");
+    return app.request("/api/webhooks/gitlab", {
+      method: "POST",
+      body,
+      headers: {
+        "content-type": "application/json",
+        "webhook-id": id,
+        "webhook-timestamp": stamp,
+        "webhook-signature": "v1," + mac,
+      },
+    });
+  };
+  deploy.mockReset().mockResolvedValue({ skipped: true });
+  expect((await push(selfManaged)).status).toBe(200);
+  expect(deploy.mock.calls.map((call) => call[1].projectId)).toEqual([internal.id]);
+  deploy.mockClear();
+  expect((await push("https://gitlab.com")).status).toBe(200);
+  expect(deploy.mock.calls.map((call) => call[1].projectId)).toEqual([cloud.id]);
 });

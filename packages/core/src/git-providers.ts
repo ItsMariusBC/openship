@@ -70,6 +70,32 @@ export const GITLAB_PROVIDER = {
   capabilities: { webhooks: true, checks: false, pullRequests: false, sourceChanges: false, workflows: false },
 } as const satisfies GitProviderDefinition;
 
+/**
+ * Canonical origin of a GitLab connection. An empty value is GitLab.com. Returns null
+ * unless the value is a bare `https` origin, so a path, query or embedded credential
+ * can never become part of an API or clone URL.
+ */
+export function gitlabOrigin(value: string | null | undefined): string | null {
+  const raw = (value ?? "").trim();
+  if (!raw) return GITLAB_PROVIDER.webBaseUrl;
+  try {
+    const url = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(raw) ? raw : "https://" + raw);
+    if (
+      url.protocol !== "https:" ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      url.pathname !== "/"
+    )
+      return null;
+    return url.origin;
+  } catch {
+    // diagnostics-ignore: malformed operator input is reported by the caller.
+    return null;
+  }
+}
+
 export const DEFAULT_GIT_PROVIDER: string = GITHUB_PROVIDER.id;
 export const GIT_PROVIDERS = Object.freeze([GITHUB_PROVIDER, GITLAB_PROVIDER] as const);
 

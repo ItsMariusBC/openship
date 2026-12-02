@@ -28,6 +28,7 @@
  * the settings page.
  */
 
+import { GITLAB_PROVIDER, gitlabOrigin } from "./git-providers";
 import { normalizeRegistryHost } from "./image-ref";
 
 /** What a credential is FOR. Consumers ask by capability, never by provider id. */
@@ -108,8 +109,13 @@ export const CREDENTIAL_PROVIDERS = [
     label: "GitLab",
     capability: "git",
     icon: "gitlab",
-    summary: "Deploy repositories from GitLab.com, including projects in subgroups.",
-    selector: null,
+    summary: "Deploy repositories from GitLab.com or a self-managed GitLab, including projects in subgroups.",
+    selector: {
+      label: "GitLab URL",
+      placeholder: "https://gitlab.example.com",
+      help: "Leave empty for GitLab.com. For a self-managed instance, enter its address, such as https://gitlab.example.com.",
+      required: false,
+    },
     fields: [{
       key: "apiToken", label: "Access token", type: "secret", required: true, placeholder: "glpat-…",
       help: "Use read_api and read_repository for browsing and cloning. Automatic deployments require api scope and permission to manage project webhooks.",
@@ -334,6 +340,16 @@ export function validateCredentialValues(
  * `ghcr.io/org/img` at deploy time. A provider without a selector always stores null —
  * never `""`, which would make the unique index treat two org-wide tokens as distinct.
  */
+/** Why a normalized selector cannot be saved, or null when it can. */
+export function credentialSelectorError(
+  provider: CredentialProvider,
+  selector: string | null,
+): string | null {
+  if (provider.id === GITLAB_PROVIDER.id && selector && gitlabOrigin(selector) !== selector)
+    return "Enter the GitLab address as an https URL without a path, such as https://gitlab.example.com.";
+  return null;
+}
+
 export function normalizeCredentialSelector(
   provider: CredentialProvider,
   raw: string | null | undefined,
@@ -341,5 +357,11 @@ export function normalizeCredentialSelector(
   if (!provider.selector) return null;
   const trimmed = (raw ?? "").trim();
   if (!trimmed) return null;
-  return provider.id === "docker-registry" ? normalizeRegistryHost(trimmed) : trimmed.toLowerCase();
+  if (provider.id === "docker-registry") return normalizeRegistryHost(trimmed);
+  if (provider.id === GITLAB_PROVIDER.id) {
+    // GitLab.com stays null so existing connections and the unique index are unchanged.
+    const origin = gitlabOrigin(trimmed);
+    return origin === GITLAB_PROVIDER.webBaseUrl ? null : (origin ?? trimmed.toLowerCase());
+  }
+  return trimmed.toLowerCase();
 }

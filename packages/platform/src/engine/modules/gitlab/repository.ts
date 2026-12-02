@@ -1,4 +1,4 @@
-import { AppError, GITLAB_PROVIDER, gitRepositoryLink, normalizeRepoPath } from "@repo/core";
+import { AppError, GITLAB_PROVIDER, normalizeRepoPath } from "@repo/core";
 import type { ExecutionContext } from "../../../context";
 import { createGitAccess, filterTreeEntries } from "../git/access";
 import type { GitRepository, GitRepositoryRef } from "../git/types";
@@ -37,7 +37,6 @@ export function gitlabRepository(ctx: ExecutionContext, ref: GitRepositoryRef): 
   const path = projectPath(ref);
   const base = "projects/" + segment(path);
   const target = { owner: ref.namespace, repo: ref.name };
-  const web = gitRepositoryLink(ref.provider, ref.namespace, ref.name)!;
   async function assertAccess(operation: "list" | "read" | "write" = "read") {
     if (!ctx.organizationId || !(await gitlabAccess.canUse(ctx, target, operation)))
       throw new AppError(
@@ -52,7 +51,11 @@ export function gitlabRepository(ctx: ExecutionContext, ref: GitRepositoryRef): 
     return (connection ??= projectConnection(ctx.organizationId, ref));
   }
   async function request<T>(suffix: string, params?: Record<string, string>, signal?: AbortSignal) {
-    return gitlabRequest<T>(base + suffix, (await connect()).token, params, { signal });
+    return gitlabRequest<T>(base + suffix, await connect(), params, { signal });
+  }
+  /** Web address on the instance that serves the project, not on the default origin. */
+  async function web() {
+    return (await connect()).origin + "/" + path;
   }
   async function entries(path: string, branch?: string, recursive = false, signal?: AbortSignal) {
     return (
@@ -132,7 +135,7 @@ export function gitlabRepository(ctx: ExecutionContext, ref: GitRepositoryRef): 
     commit,
     latestCommit: commit,
     async info(options) {
-      const { project } = await connect();
+      const { project, origin } = await connect();
       const page = options?.withBranches ? await branches() : undefined;
       return {
         id: project.id,
@@ -141,9 +144,9 @@ export function gitlabRepository(ctx: ExecutionContext, ref: GitRepositoryRef): 
         private: project.visibility !== "public",
         owner: project.namespace.full_path,
         default_branch: project.default_branch ?? "",
-        clone_url: web + ".git",
-        html_url: web,
-        ssh_url: "git@gitlab.com:" + path + ".git",
+        clone_url: origin + "/" + path + ".git",
+        html_url: origin + "/" + path,
+        ssh_url: "git@" + new URL(origin).hostname + ":" + path + ".git",
         ...(page
           ? {
               branches: page.branches.map(({ name }) => ({ name })),
@@ -227,7 +230,9 @@ export function gitlabRepository(ctx: ExecutionContext, ref: GitRepositoryRef): 
       }));
     },
     async fileUrl(path, branch) {
-      return web + "/-/blob/" + segment(branch) + "/" + path.split("/").map(segment).join("/");
+      return (
+        (await web()) + "/-/blob/" + segment(branch) + "/" + path.split("/").map(segment).join("/")
+      );
     },
     webhooks: projectHooks(ctx.organizationId, ref, () => assertAccess("write")),
   };

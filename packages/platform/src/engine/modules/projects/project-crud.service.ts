@@ -44,6 +44,7 @@ import { DEFAULT_GIT_PROVIDER, isImageUrl, slugify,
   resolveGitHubDeploymentChecks,
   toWorkloadType,
   parseOpenshipConfig,
+  GITLAB_PROVIDER,
   type ReleaseSource,
   type UpdatableIdentity,
   type WorkloadType,
@@ -568,7 +569,7 @@ function normalizeReleaseSource(input: ReleaseSource): ReleaseSource {
   return source;
 }
 
-function resolveProjectSource(data: TCreateProjectBody) {
+function resolveProjectSource(data: TCreateProjectBody & { repositoryUrl?: string }) {
   // Release/dist source: a prebuilt dist, no git repo and no stored localPath
   // (its dir is resolved per-deploy). The source repo, if any, lives in
   // releaseSource — the project-level gitOwner/gitRepo columns stay null so the
@@ -617,7 +618,9 @@ function resolveProjectSource(data: TCreateProjectBody) {
     gitOwner,
     gitRepo,
     gitProvider: isRelease ? "release" : safeLocalPath ? "local" : (data.gitProvider ?? DEFAULT_GIT_PROVIDER),
-    gitUrl: gitRepositoryUrl(data.gitProvider, gitOwner, gitRepo),
+    gitUrl:
+      (gitOwner && gitRepo && data.repositoryUrl) ||
+      gitRepositoryUrl(data.gitProvider, gitOwner, gitRepo),
     releaseSource,
   };
 }
@@ -664,7 +667,35 @@ function environmentNameFromSlug(slug: string) {
   );
 }
 
-type ResolvedCreateProjectBody = TCreateProjectBody & Pick<TEnsureProjectBody, "services"> & { workspaceId?: string };
+type ResolvedCreateProjectBody = TCreateProjectBody &
+  Pick<TEnsureProjectBody, "services"> & { workspaceId?: string; repositoryUrl?: string };
+
+/**
+ * A GitLab project lives on the instance of the connection that reads it, so its
+ * clone URL comes from the adapter. Other providers keep their default origin here.
+ */
+async function connectionCloneUrl(
+  organizationId: string,
+  provider: string | null | undefined,
+  owner: string | null | undefined,
+  repo: string | null | undefined,
+): Promise<string | undefined> {
+  if (provider !== GITLAB_PROVIDER.id || !owner || !repo) return undefined;
+  try {
+    return (
+      (await getGitProvider(provider).cloneUrl(organizationId, {
+        provider,
+        namespace: owner,
+        name: repo,
+      })) ?? undefined
+    );
+  } catch (error) {
+    // Creation must not depend on the provider being reachable; the deployment
+    // resolves the clone URL again before it clones.
+    observeCaughtError(error, "platform/engine/modules/projects/project-crud.service");
+    return undefined;
+  }
+}
 
 async function ensureProjectApp(data: ResolvedCreateProjectBody, slug: string, organizationId: string) {
   return withProjectCreationLock(organizationId, async () => {
@@ -1039,6 +1070,12 @@ async function createProductionProject(
     } else if (env.CLOUD_MODE) {
       data.installationId = undefined;
     }
+    data.repositoryUrl = await connectionCloneUrl(
+      organizationId,
+      provider.id,
+      data.gitOwner!.trim(),
+      data.gitRepo,
+    );
   } else {
     data.installationId = undefined;
   }
@@ -1125,6 +1162,9 @@ export async function createServicesProjectWithId(opts: {
   gitBranch?: string | null;
   autoDeploy?: boolean;
 }): Promise<Project> {
+  const gitUrl =
+    (await connectionCloneUrl(opts.organizationId, opts.gitProvider, opts.gitOwner, opts.gitRepo)) ??
+    gitRepositoryUrl(opts.gitProvider, opts.gitOwner, opts.gitRepo);
   const { group, slug } = await withProjectCreationLock(opts.organizationId, async () => {
     await assertProjectQuota(opts.organizationId);
     const slug = await uniqueProjectSlug(opts.organizationId, opts.slug);
@@ -1135,7 +1175,7 @@ export async function createServicesProjectWithId(opts: {
       gitProvider: opts.gitProvider ?? undefined,
       gitOwner: opts.gitOwner ?? undefined,
       gitRepo: opts.gitRepo ?? undefined,
-      gitUrl: gitRepositoryUrl(opts.gitProvider, opts.gitOwner, opts.gitRepo),
+      gitUrl,
     });
     return { group, slug };
   });
@@ -1155,7 +1195,7 @@ export async function createServicesProjectWithId(opts: {
       gitOwner: opts.gitOwner ?? undefined,
       gitRepo: opts.gitRepo ?? undefined,
       gitBranch: opts.gitBranch ?? "main",
-      gitUrl: gitRepositoryUrl(opts.gitProvider, opts.gitOwner, opts.gitRepo),
+      gitUrl,
       autoDeploy: !!opts.autoDeploy,
       framework: "unknown", // services project — the stack lives on each service row
       packageManager: "npm",
