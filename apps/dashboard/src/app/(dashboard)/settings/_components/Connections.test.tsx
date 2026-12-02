@@ -153,3 +153,15 @@ it("keeps a GitLab verification failure visible while its management controls ar
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
   expect(panel.querySelector('form[aria-label="gitlab"]')).not.toBeNull();
 });
+
+it("names the instance of a self-managed GitLab connection", async () => {
+  await render({
+    provider: "gitlab",
+    name: "Internal",
+    selector: "https://gitlab.example.com",
+    publicFields: {},
+  });
+  h.search.set("provider", "gitlab");
+  await act(async () => root.render(<GitProviderSettings />));
+  expect(host.querySelector('[role="tabpanel"]')!.textContent).toContain("gitlab.example.com · ");
+});

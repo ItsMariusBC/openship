@@ -273,6 +273,9 @@ function ProviderConnections({ gitProvider }: ConnectionsProps) {
                               label={row.name}
                               sublabel={[
                                 row.publicFields.username && `@${row.publicFields.username}`,
+                                // Only an access token belongs to an instance of its own.
+                                !row.publicFields.authorization &&
+                                  row.selector?.replace(/^https:\/\//, ""),
                                 method.label,
                               ]
                                 .filter(Boolean)
