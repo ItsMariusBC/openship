@@ -9,13 +9,17 @@ import {
   gitlabCredentials,
   isGitLabStatus,
   projectPath,
+  repositoryOrigin,
   segment,
+  type GitLabAccess,
 } from "./client";
 
 interface Hook {
   id: number;
   name: string;
   url: string;
+  /** Absent before GitLab 19.0, which has no signed deliveries. */
+  signing_token_present?: boolean;
 }
 export function projectHooks(
   org: string,
@@ -26,14 +30,18 @@ export function projectHooks(
   const scope = webhookScope(org, ref);
   const name = "OpenShip " + scope.slice(0, 24);
 
-  async function withHooks<T>(run: (token: string, hooks: Hook[]) => Promise<T>): Promise<T> {
+  async function withHooks<T>(
+    run: (access: GitLabAccess, hooks: Hook[]) => Promise<T>,
+    origin?: string | null,
+  ): Promise<T> {
     await authorize();
-    for (const { token } of await gitlabCredentials(org)) {
+    for (const access of await gitlabCredentials(org)) {
+      if (origin && access.origin !== origin) continue;
       try {
         const hooks = await allPages((page) =>
-          gitlabRequest<Hook[]>(path, token, { page, per_page: "100" }),
+          gitlabRequest<Hook[]>(path, access, { page, per_page: "100" }),
         );
-        return await run(token, hooks);
+        return await run(access, hooks);
       } catch (error) {
         if (!isGitLabStatus(error, 401, 403, 404)) throw error;
       }
@@ -43,11 +51,14 @@ export function projectHooks(
       403,
     );
   }
-  async function updateOwned(id: string, run: (token: string, hook: Hook) => Promise<unknown>) {
+  async function updateOwned(
+    id: string,
+    run: (access: GitLabAccess, hook: Hook) => Promise<unknown>,
+  ) {
     if (!/^[1-9]\d*$/.test(id)) throw new AppError("Invalid GitLab webhook ID", 400);
-    await withHooks(async (token, hooks) => {
+    await withHooks(async (access, hooks) => {
       const hook = hooks.find((hook) => String(hook.id) === id && hook.name === name);
-      if (hook) await run(token, hook);
+      if (hook) await run(access, hook);
     });
   }
   return {
@@ -76,11 +87,13 @@ export function projectHooks(
           current?.key && current.row.webhookSecret
             ? { key: current.key, sealed: current.row.webhookSecret }
             : await newRepositoryHookKey(scope);
-        const hook = await withHooks(async (token, hooks) => {
+        // The hook belongs on the instance this project clones from, even when
+        // another connected instance serves a project with the same path.
+        const hook = await withHooks(async (access, hooks) => {
           const existing = hooks.find((hook) => hook.name === name);
-          return gitlabRequest<Hook>(
+          const saved = await gitlabRequest<Hook>(
             existing ? path + "/" + existing.id : path,
-            token,
+            access,
             {},
             {
               method: existing ? "PUT" : "POST",
@@ -93,7 +106,19 @@ export function projectHooks(
               }),
             },
           );
-        });
+          // GitLab before 19.0 ignores signing_token and would deliver unsigned pushes,
+          // which the receiver rejects. Remove the hook and say what is missing.
+          if (saved.signing_token_present !== true) {
+            if (!existing)
+              await gitlabRequest(path + "/" + saved.id, access, {}, { method: "DELETE" });
+            throw new AppError(
+              "Automatic deployments need signed webhooks, available from GitLab 19.1. Update this GitLab instance, or deploy manually.",
+              422,
+              "GITLAB_SIGNED_WEBHOOKS_UNSUPPORTED",
+            );
+          }
+          return saved;
+        }, repositoryOrigin(target.gitUrl));
         await Promise.all(
           rows
             .filter((entry) => entry.key !== key)
@@ -103,10 +128,10 @@ export function projectHooks(
       });
     },
     async setActive(id, active) {
-      await updateOwned(id, (token, hook) =>
+      await updateOwned(id, (access, hook) =>
         gitlabRequest(
           path + "/" + id,
-          token,
+          access,
           {},
           {
             method: "PUT",
@@ -116,8 +141,8 @@ export function projectHooks(
       );
     },
     async delete(id) {
-      await updateOwned(id, (token) =>
-        gitlabRequest(path + "/" + id, token, {}, { method: "DELETE" }),
+      await updateOwned(id, (access) =>
+        gitlabRequest(path + "/" + id, access, {}, { method: "DELETE" }),
       );
     },
   };

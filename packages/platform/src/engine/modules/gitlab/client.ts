@@ -1,4 +1,4 @@
-import { AppError, GITLAB_PROVIDER, type GitRepositoryRef } from "@repo/core";
+import { AppError, GITLAB_PROVIDER, gitlabOrigin, type GitRepositoryRef } from "@repo/core";
 import type { GitRepositorySummary } from "@repo/contracts";
 import { readBoundedResponseText } from "../../lib/bounded-response";
 
@@ -37,14 +37,30 @@ export function segment(value: string) {
   return encodeURIComponent(value);
 }
 
+export const GITLAB_ORIGIN: string = GITLAB_PROVIDER.webBaseUrl;
+
+/** A token and the only GitLab instance it may be sent to. */
+export interface GitLabAccess {
+  token?: string;
+  origin: string;
+}
+
 export async function gitlabRequest<T>(
   path: string,
-  token?: string,
+  access: string | GitLabAccess = { origin: GITLAB_ORIGIN },
   params: Record<string, string> = {},
   init: RequestInit = {},
 ): Promise<T> {
-  const url = new URL("https://gitlab.com/api/v4/" + path);
+  const { token, origin } =
+    typeof access === "string" ? { token: access, origin: GITLAB_ORIGIN } : access;
+  const url = new URL(origin + "/api/v4/" + path);
   url.search = new URLSearchParams(params).toString();
+  if (origin !== GITLAB_ORIGIN) {
+    // A self-managed origin is operator input. Cloud never reaches private addresses;
+    // a self-hosted controller may sit on the same network as its GitLab.
+    const { env } = await import("../../config/env");
+    if (env.CLOUD_MODE) await (await import("../../lib/ssrf-guard")).assertPublicUrl(url.href);
+  }
   const response = await fetch(url, {
     ...init,
     redirect: "error",
@@ -103,21 +119,30 @@ export async function allPages<T>(read: (page: string) => Promise<T[]>): Promise
   );
 }
 
-export function verifyGitLabToken(token: string) {
-  return gitlabRequest("projects", token, { membership: "true", per_page: "1" });
+export function verifyGitLabToken(token: string, origin: string = GITLAB_ORIGIN) {
+  return gitlabRequest("projects", { token, origin }, { membership: "true", per_page: "1" });
 }
 
 export async function gitlabCredentials(org: string, allowHostCli = true) {
   const { listProviderCredentials } = await import("../credentials/credential.service");
   const credentials = await listProviderCredentials(org, GITLAB_PROVIDER.id);
-  const tokens: { token: string; source: "cli" | "token" }[] = [];
+  const tokens: { token: string; origin: string; source: "cli" | "token" }[] = [];
   let failure: unknown;
   for (const row of credentials) {
+    // Authorized accounts and the host CLI are GitLab.com identities. Only an access
+    // token carries its own instance, and it is never offered to another one.
+    const origin =
+      row.publicFields.authorization === undefined ? gitlabOrigin(row.selector) : GITLAB_ORIGIN;
+    if (!origin) continue;
     try {
       if (row.publicFields.authorization === "host-cli") {
         if (!allowHostCli) continue;
         const { resolveGlabToken } = await import("./cli");
-        tokens.push({ token: await resolveGlabToken(row.secrets.glabUserId), source: "cli" });
+        tokens.push({
+          token: await resolveGlabToken(row.secrets.glabUserId),
+          origin,
+          source: "cli",
+        });
       } else if (row.publicFields.authorization === "oauth") {
         const { getConnectionAccess } = await import("../credentials/connection-authorization");
         const { secrets } = await getConnectionAccess(
@@ -125,9 +150,9 @@ export async function gitlabCredentials(org: string, allowHostCli = true) {
           row.id,
           (id): id is "gitlab" => id === "gitlab",
         );
-        tokens.push({ token: secrets.apiToken, source: "token" });
+        tokens.push({ token: secrets.apiToken, origin, source: "token" });
       } else if (row.secrets.apiToken) {
-        tokens.push({ token: row.secrets.apiToken, source: "token" });
+        tokens.push({ token: row.secrets.apiToken, origin, source: "token" });
       }
     } catch (error) {
       // diagnostics-ignore: try the other saved accounts, then propagate the failure if none is usable.
@@ -138,16 +163,57 @@ export async function gitlabCredentials(org: string, allowHostCli = true) {
   return tokens;
 }
 
-export async function projectConnection(org: string, ref: GitRepositoryRef, allowHostCli = true) {
+/**
+ * The first connection that can read the project. `origin` pins the instance when the
+ * caller already knows it; otherwise every saved connection is tried on its own instance.
+ */
+export async function projectConnection(
+  org: string,
+  ref: GitRepositoryRef,
+  allowHostCli = true,
+  origin?: string,
+) {
   const path = "projects/" + segment(projectPath(ref));
-  for (const { token } of await gitlabCredentials(org, allowHostCli)) {
+  const saved = await gitlabCredentials(org, allowHostCli);
+  // A stored URL is not enough to contact a host: only GitLab.com and instances with
+  // a saved connection are ever requested, anonymously or not.
+  if (origin && origin !== GITLAB_ORIGIN && !saved.some((access) => access.origin === origin))
+    throw new AppError(
+      "GitLab clone origin does not match a saved connection.",
+      400,
+      "GIT_CLONE_ORIGIN_INVALID",
+    );
+  for (const access of saved) {
+    if (origin && access.origin !== origin) continue;
     try {
-      return { token, project: await gitlabRequest<GitLabProject>(path, token) };
+      const project = await gitlabRequest<GitLabProject>(path, access);
+      return { token: access.token, origin: access.origin, project };
     } catch (error) {
       if (!isGitLabStatus(error, 401, 403, 404)) throw error;
     }
   }
-  return { token: undefined, project: await gitlabRequest<GitLabProject>(path) };
+  const anonymous = origin ?? GITLAB_ORIGIN;
+  return {
+    token: undefined,
+    origin: anonymous,
+    project: await gitlabRequest<GitLabProject>(path, { origin: anonymous }),
+  };
+}
+
+/** The instance a stored clone URL points at, or null when there is no usable URL. */
+export function repositoryOrigin(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    return gitlabOrigin(new URL(url).origin);
+  } catch {
+    // diagnostics-ignore: a legacy or malformed clone URL carries no instance.
+    return null;
+  }
+}
+
+/** Clone URL of a project on the instance that serves it. */
+export function gitlabCloneUrl(origin: string, ref: GitRepositoryRef) {
+  return origin + "/" + projectPath(ref).split("/").map(segment).join("/") + ".git";
 }
 
 export function summary(project: GitLabProject, source: "cli" | "token"): GitRepositorySummary {

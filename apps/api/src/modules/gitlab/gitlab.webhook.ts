@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { GITLAB_PROVIDER, parseGitRepositoryReference } from "@repo/core";
 import { repositorySigningKeys } from "@repo/platform/engine/modules/git/webhook-keys";
+import { repositoryOrigin } from "@repo/platform/engine/modules/gitlab/client";
 import {
   classifyChangedFiles,
   FORCE_DEPLOY_MESSAGE,
@@ -11,7 +12,7 @@ import { triggerBranchDeployments } from "../git/webhook-push";
 
 interface Push {
   object_kind?: string;
-  project?: { path_with_namespace?: string; default_branch?: string };
+  project?: { path_with_namespace?: string; default_branch?: string; web_url?: string };
   ref?: string;
   before?: string;
   after?: string;
@@ -24,6 +25,12 @@ function repository(payload: Push | null) {
   const parsed = parseGitRepositoryReference(path, GITLAB_PROVIDER.id);
   if (!parsed || parsed.owner + "/" + parsed.repo !== path) return null;
   return { provider: parsed.provider, namespace: parsed.owner, name: parsed.repo };
+}
+
+/** Projects without a stored clone URL predate self-managed support and stay matched. */
+function sameInstance(cloneUrl: string | null | undefined, webUrl: string | undefined) {
+  const bound = repositoryOrigin(cloneUrl);
+  return !bound || bound === repositoryOrigin(webUrl);
 }
 
 export const gitlabWebhookProvider: WebhookProvider = {
@@ -93,6 +100,9 @@ export const gitlabWebhookProvider: WebhookProvider = {
             commitMessage: message,
             defaultBranch: push.project?.default_branch,
             organizationIds: verified.organizationIds,
+            // The same path can exist on GitLab.com and on a self-managed instance.
+            // A push only deploys projects cloned from the instance that sent it.
+            matchesProject: (project) => sameInstance(project.gitUrl, push.project?.web_url),
             actionEvent: {},
             async changes(repo, options) {
               // Compare trees across the push, including force-pushes. GitLab only

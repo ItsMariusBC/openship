@@ -1,14 +1,16 @@
-import { AppError, GITLAB_PROVIDER, gitProviderSettingsHref, gitRepositoryUrl, parseGitRepositoryUrl } from "@repo/core";
+import { AppError, GITLAB_PROVIDER, gitProviderSettingsHref, parseGitRepositoryUrl } from "@repo/core";
 import type { GitRepositorySummary } from "@repo/contracts";
 import { gitlabAccess, gitlabRepository } from "../../gitlab/repository";
 import {
   allPages,
+  gitlabCloneUrl,
   gitlabRequest,
   gitlabCredentials,
   isGitLabStatus,
   isGitLabCredentialError,
   projectConnection,
   projectPath,
+  repositoryOrigin,
   segment,
   summary,
   type GitLabProject,
@@ -39,12 +41,14 @@ const listRepositories: GitProvider["listRepositories"] = async (ctx, namespace)
     throw error;
   });
   if (!tokens.length) return null;
-  const projects = new Map<number, GitRepositorySummary>();
+  // Project ids are only unique within one instance.
+  const projects = new Map<string, GitRepositorySummary>();
   let accepted = false;
-  for (const { token, source } of tokens) {
+  for (const access of tokens) {
+    const { source } = access;
     try {
       const rows = await allPages((page) =>
-        gitlabRequest<GitLabProject[]>("projects", token, {
+        gitlabRequest<GitLabProject[]>("projects", access, {
           membership: "true",
           page,
           per_page: "100",
@@ -56,7 +60,8 @@ const listRepositories: GitProvider["listRepositories"] = async (ctx, namespace)
       for (const row of rows) {
         if (namespace && row.namespace.full_path.toLowerCase() !== namespace.toLowerCase())
           continue;
-        if (source === "token" || !projects.has(row.id)) projects.set(row.id, summary(row, source));
+        const key = access.origin + "#" + row.id;
+        if (source === "token" || !projects.has(key)) projects.set(key, summary(row, source));
       }
     } catch (error) {
       if (!isGitLabStatus(error, 401, 403)) throw error;
@@ -82,19 +87,24 @@ async function resolveGitLabClone({
 >): Promise<BuildGitCredential> {
   if (!owner || !repo) return {};
   const ref = { provider: id, namespace: owner, name: repo };
-  const expected = gitRepositoryUrl(id, owner, repo)!;
-  if (!ctx.organizationId || (repoUrl && repoUrl !== expected && repoUrl !== expected.slice(0, -4)))
-    throw new AppError(
-      "GitLab clone origin does not match the project.",
-      400,
-      "GIT_CLONE_ORIGIN_INVALID",
-    );
+  const originError = () =>
+    new AppError("GitLab clone origin does not match the project.", 400, "GIT_CLONE_ORIGIN_INVALID");
+  // The clone URL names the instance. Only a connection saved for that instance may
+  // answer, so a token never follows a URL to a host it was not entered for.
+  const origin = repoUrl ? repositoryOrigin(repoUrl) : undefined;
+  const expected = origin ? gitlabCloneUrl(origin, ref) : undefined;
+  if (
+    !ctx.organizationId ||
+    origin === null ||
+    (repoUrl && repoUrl !== expected && repoUrl !== expected!.slice(0, -4))
+  )
+    throw originError();
   if (!(await gitlabAccess.canUse(ctx, { owner, repo }, "read")))
     throw new AppError("GitLab repository access denied", 403);
   const allowHostCli = buildStrategy === "local" || allowApiHostFallback === true;
   let connection;
   try {
-    connection = await projectConnection(ctx.organizationId, ref, allowHostCli);
+    connection = await projectConnection(ctx.organizationId, ref, allowHostCli, origin);
   } catch (error) {
     if (!allowHostCli && isGitLabStatus(error, 401, 403, 404))
       throw new AppError(
@@ -165,9 +175,16 @@ export const gitlabProvider: GitProvider = {
       return { url: gitProviderSettingsHref(id) };
     },
   },
-  async cloneUrl(_org, ref) {
-    projectPath(ref);
-    return gitRepositoryUrl(id, ref.namespace, ref.name)!;
+  async cloneUrl(org, ref) {
+    // Resolved from the connection that can read the project, so a project on a
+    // self-managed instance keeps that instance's address.
+    let origin = GITLAB_PROVIDER.webBaseUrl as string;
+    try {
+      origin = (await projectConnection(org, ref)).origin;
+    } catch (error) {
+      if (!isGitLabStatus(error, 401, 403, 404) && !isGitLabCredentialError(error)) throw error;
+    }
+    return gitlabCloneUrl(origin, ref);
   },
   resolveCloneCredentials: resolveGitLabClone,
   preflight: {

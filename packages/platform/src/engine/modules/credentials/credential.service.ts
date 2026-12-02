@@ -21,6 +21,7 @@ import { repos, type Credential } from "@repo/db";
 import {
   CREDENTIAL_MASK,
   getCredentialProvider,
+  credentialSelectorError,
   normalizeCredentialSelector,
   supportsConnectionOAuth,
   splitCredentialValues,
@@ -177,6 +178,8 @@ export async function createCredential(
   if (provider.selector?.required && !selector) {
     throw new ValidationError(`${provider.selector.label} is required.`);
   }
+  const selectorError = credentialSelectorError(provider, selector);
+  if (selectorError) throw new ValidationError(selectorError);
 
   const errors = validateCredentialValues(provider, input.values);
   if (errors.length) throw new ValidationError(errors.join("; "));
@@ -250,6 +253,8 @@ async function updateCredentialUnlocked(
   if (provider.selector?.required && !selector) {
     throw new ValidationError(`${provider.selector.label} is required.`);
   }
+  const selectorError = credentialSelectorError(provider, selector);
+  if (selectorError) throw new ValidationError(selectorError);
 
   // "Leave blank to keep" applies only while the credential stays bound to the same
   // destination. In that case the stored secret counts as present during validation.
@@ -425,6 +430,8 @@ export async function resolveCredentialSecrets(opts: {
 export interface ProviderCredential {
   id: string;
   createdAt: Date;
+  /** The resource this credential is bound to, such as a registry host or a GitLab origin. */
+  selector: string | null;
   publicFields: Record<string, string>;
   /** Empty when `readable` is false. */
   secrets: CredentialSecrets;
@@ -442,6 +449,7 @@ export async function listProviderCredentials(
     return {
       id: row.id,
       createdAt: row.createdAt,
+      selector: row.selector,
       publicFields: row.publicFields ?? {},
       secrets,
       readable,
